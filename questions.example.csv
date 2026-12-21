@@ -1,0 +1,3 @@
+question_id,normalized_question,raw_question,input_type,options,answer,status,times_seen,sample_job_id,sample_job_link,last_seen
+q_example1,what is your notice period,What is your notice period?,radio,0-15 Days|15-30 Days|30-60 Days|60+ Days,,PENDING,0,,,
+q_example2,how many years of experience do you have in python,How many years of experience do you have in Python?,text,,,PENDING,0,,,
