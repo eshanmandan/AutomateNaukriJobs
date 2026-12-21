@@ -247,6 +247,7 @@ def apply_to_job(
     question_store: QuestionStore,
     inspect: bool = False,
     ask_interactively: bool = False,
+    resume_path: Optional[str] = None,
 ) -> dict[str, str]:
     record = empty_job_record(job_url)
     original_window = driver.current_window_handle
@@ -376,6 +377,7 @@ def apply_to_job(
                 is_applied_fn=is_explicit_applied,
                 ask_interactively=ask_interactively,
                 snapshot_cb=_snap,
+                resume_path=resume_path,
             )
             record["job_status"] = status
             record["apply_path"] = "chatbot"

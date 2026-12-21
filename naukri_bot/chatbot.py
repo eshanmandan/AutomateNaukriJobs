@@ -23,6 +23,7 @@ from naukri_bot.questions import (
     normalize_question,
     validate_option_match,
 )
+from naukri_bot.resumes import RESUMES_DIR, resolve_resume_path
 
 DRAWER_SELECTORS = [
     "div.chatbot_Drawer",
@@ -347,6 +348,34 @@ def _prompt_user_for_answer(question: ExtractedQuestion) -> str:
     return input("  Your answer: ").strip()
 
 
+def is_resume_upload_question(raw_question: str, options: list[str]) -> bool:
+    norm = normalize_question(raw_question)
+    if "upload" in norm and "resume" in norm:
+        return True
+    return any(opt.strip().lower() == "upload resume" for opt in options)
+
+
+def _find_file_uploader(drawer: WebElement) -> Optional[WebElement]:
+    """Locate hidden <input type='file'> inside Naukri's chatbot drawer."""
+    for sel in ("input.chatbot_Uploader[type='file']", "input[type='file']"):
+        try:
+            els = drawer.find_elements(By.CSS_SELECTOR, sel)
+            if els:
+                return els[-1]
+        except (NoSuchElementException, StaleElementReferenceException):
+            continue
+    return None
+
+
+def _wants_resume_upload(answer: str) -> bool:
+    cleaned = (answer or "").strip().lower()
+    if not cleaned:
+        return False
+    if cleaned in {"i'll do it later", "ill do it later", "later", "no", "skip"}:
+        return False
+    return True
+
+
 def handle_chatbot_flow(
     driver: webdriver.Chrome,
     question_store: QuestionStore,
@@ -355,6 +384,7 @@ def handle_chatbot_flow(
     is_applied_fn: Callable[[webdriver.Chrome], bool],
     ask_interactively: bool = False,
     snapshot_cb: Optional[Callable[[str, Optional[WebElement]], None]] = None,
+    resume_path: Optional[str] = None,
     max_turns: int = 12,
 ) -> tuple[str, str, list[str]]:
     """Run the conservative Q&A feedback loop on an open Naukri chatbot drawer.
@@ -474,6 +504,70 @@ def handle_chatbot_flow(
                 f"Saved to questions.csv (PENDING): {raw_q}",
                 captured,
             )
+
+        # Special handling for resume upload prompts (send file directly to hidden <input type='file'>)
+        if is_resume_upload_question(raw_q, question.options) and _wants_resume_upload(answer):
+            resolved = resolve_resume_path(
+                csv_answer=answer,
+                explicit_resume=resume_path,
+                resumes_dir=RESUMES_DIR,
+            )
+            if resolved is None:
+                if snapshot_cb:
+                    snapshot_cb("chatbot_missing_resume", drawer)
+                return (
+                    "Pending User Answer",
+                    f"No valid resume found in {RESUMES_DIR.name}/ for answer '{answer}'. "
+                    "Add a PDF/DOCX to resumes/ or set answer to \"I'll do it later\".",
+                    captured,
+                )
+            uploader = _find_file_uploader(drawer)
+            if uploader is None:
+                if snapshot_cb:
+                    snapshot_cb("chatbot_no_uploader", drawer)
+                return (
+                    "Requires Questionnaire",
+                    "Resume upload requested, but hidden <input type='file'> was not found.",
+                    captured,
+                )
+            try:
+                print(f"    [resume] uploading {resolved.name} via hidden file input...")
+                uploader.send_keys(str(resolved))
+                if state == "ANSWER_MISMATCH":
+                    question_store.record_question(
+                        raw_q,
+                        input_type=question.input_type,
+                        options=question.options,
+                        job_id=job_id,
+                        job_link=job_link,
+                        answer=answer,
+                        status="ANSWERED",
+                    )
+                human_delay(2.0, 3.0)
+                active_drawer = find_interactive_drawer(driver)
+                if active_drawer is not None:
+                    next_q = extract_current_question(active_drawer)
+                    if next_q is None or normalize_question(next_q.raw_question) == norm_q:
+                        action_btn = _find_action_button(active_drawer)
+                        if action_btn is not None and _is_action_enabled(action_btn):
+                            _safe_click(driver, action_btn)
+            except WebDriverException as exc:
+                if snapshot_cb:
+                    snapshot_cb("chatbot_upload_error", drawer)
+                return (
+                    "Failed or Other Reasons",
+                    f"Error uploading resume ({type(exc).__name__})",
+                    captured,
+                )
+            last_norm = norm_q
+            human_delay(1.5, 2.5)
+            if is_applied_fn(driver) and find_interactive_drawer(driver) is None:
+                return (
+                    "Applied (Chatbot)",
+                    f"Uploaded {resolved.name} and confirmed Applied.",
+                    captured,
+                )
+            continue
 
         # state is ANSWERED or ANSWER_MISMATCH (re-validate against live options)
         matched_opts, valid = validate_option_match(

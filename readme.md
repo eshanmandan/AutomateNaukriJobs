@@ -24,6 +24,7 @@ A modular Python + Selenium automation tool for **on-platform Naukri.com job app
 - `naukri_bot/applier.py` — Pre/post-click apply state machine + `--inspect` snapshots
 - `naukri_bot/chatbot.py` — Conservative multi-step screening chatbot handler
 - `questions.example.csv` — Template showing the `questions.csv` schema
+- `resumes/` — Drop your `.pdf`/`.doc`/`.docx`/`.rtf` resume here (gitignored) for chatbot upload prompts
 - `tests/` — Unit tests (`unittest`)
 
 ## Setup
@@ -83,6 +84,7 @@ python3 AutomateNaukri.py --url "<search_url>" --max-apply 10 --ask-questions
 | `--verify-external` | Open `likely_external` (`job_id[6:8] == "50"`) tabs to audit the heuristic |
 | `--max-pages N` | Max search result pages to scan (default: `3`) |
 | `--max-apply N` | Max on-platform jobs to process (default: `15`) |
+| `--resume <file>` | Resume path or filename inside `resumes/` for chatbot upload prompts |
 | `--headless` | Run Chrome headless (requires existing `.chrome_profile/` session) |
 
 ## Safety & Privacy

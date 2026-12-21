@@ -2,6 +2,9 @@ jobs.csv
 questions.csv
 .chrome_profile/
 debug_snapshots/
+resumes/*
+!resumes/.gitkeep
+!resumes/README.md
 *.tmp
 *.swp
 .idea/

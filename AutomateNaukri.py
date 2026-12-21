@@ -176,6 +176,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Prompt for Naukri email/password if saved session is expired.",
     )
+    parser.add_argument(
+        "--resume",
+        help="Resume file path or filename inside resumes/ to use for upload prompts.",
+    )
     return parser.parse_args(argv)
 
 
@@ -318,6 +322,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 question_store=question_store,
                 inspect=args.inspect,
                 ask_interactively=args.ask_questions,
+                resume_path=args.resume,
             )
             status = record["job_status"]
             status_tally[status] += 1
