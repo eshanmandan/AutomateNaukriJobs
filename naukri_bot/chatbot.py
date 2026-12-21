@@ -531,7 +531,38 @@ def handle_chatbot_flow(
                     captured,
                 )
             try:
-                print(f"    [resume] uploading {resolved.name} via hidden file input...")
+                print(f"    [resume] uploading {resolved.name} via Naukri chatbot uploader...")
+                # Click "Upload Resume" chip first so Naukri's JS initializes the uploader
+                # (suppressing the native OS file picker dialog on input[type='file'].click()).
+                upload_chip = None
+                for opt_text, el in zip(question.options, question.option_elements):
+                    if opt_text.strip().lower() == "upload resume":
+                        upload_chip = el
+                        break
+                if upload_chip is not None:
+                    driver.execute_script(
+                        "if (!window.__origFileClick) {"
+                        "  window.__origFileClick = HTMLInputElement.prototype.click;"
+                        "  HTMLInputElement.prototype.click = function() {"
+                        "    if (this.type === 'file') { window.__fileClickSuppressed = true; return; }"
+                        "    return window.__origFileClick.apply(this, arguments);"
+                        "  };"
+                        "}"
+                    )
+                    try:
+                        _safe_click(driver, upload_chip)
+                        human_delay(0.4, 0.7)
+                    finally:
+                        driver.execute_script(
+                            "if (window.__origFileClick) {"
+                            "  HTMLInputElement.prototype.click = window.__origFileClick;"
+                            "  delete window.__origFileClick;"
+                            "}"
+                        )
+                    uploader = _find_file_uploader(drawer) or uploader
+                accept_attr = (uploader.get_attribute("accept") or "").strip()
+                if accept_attr:
+                    print(f"    [resume] uploader accept={accept_attr}")
                 uploader.send_keys(str(resolved))
                 if state == "ANSWER_MISMATCH":
                     question_store.record_question(
@@ -543,9 +574,18 @@ def handle_chatbot_flow(
                         answer=answer,
                         status="ANSWERED",
                     )
-                human_delay(2.0, 3.0)
+                human_delay(2.5, 4.0)
                 active_drawer = find_interactive_drawer(driver)
                 if active_drawer is not None:
+                    drawer_text = (active_drawer.text or "").lower()
+                    if "file upload was unsuccessful" in drawer_text:
+                        if snapshot_cb:
+                            snapshot_cb("chatbot_upload_failed", active_drawer)
+                        return (
+                            "Pending User Answer",
+                            f"Naukri rejected upload of '{resolved.name}': File upload was unsuccessful.",
+                            captured,
+                        )
                     next_q = extract_current_question(active_drawer)
                     if next_q is None or normalize_question(next_q.raw_question) == norm_q:
                         action_btn = _find_action_button(active_drawer)
