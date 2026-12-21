@@ -1,0 +1,11 @@
+jobs.csv
+questions.csv
+.chrome_profile/
+debug_snapshots/
+*.tmp
+*.swp
+.idea/
+.vscode/
+__pycache__/
+*.pyc
+.DS_Store
