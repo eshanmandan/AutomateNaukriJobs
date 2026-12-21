@@ -367,12 +367,17 @@ def handle_chatbot_flow(
     for _turn in range(max_turns):
         drawer = find_interactive_drawer(driver)
         if drawer is None:
-            if is_applied_fn(driver):
-                return (
-                    "Applied (Chatbot)",
-                    "Completed screening chatbot and confirmed Applied.",
-                    captured,
-                )
+            # Give Naukri a few seconds after closing the drawer to render confirmation / redirect
+            for _ in range(8):
+                if is_applied_fn(driver):
+                    return (
+                        "Applied (Chatbot)",
+                        "Completed screening chatbot and confirmed Applied.",
+                        captured,
+                    )
+                human_delay(0.4, 0.6)
+            if snapshot_cb:
+                snapshot_cb("chatbot_closed_unconfirmed", None)
             return (
                 "Requires Questionnaire",
                 "Chatbot drawer closed without confirming Applied.",
@@ -500,24 +505,37 @@ def handle_chatbot_flow(
         try:
             _apply_answer_to_widget(driver, question, answer, matched_opts)
             human_delay(0.5, 1.0)
-            action_btn = _find_action_button(drawer)
-            if action_btn is not None:
-                # Wait briefly for Naukri's `.send.disabled` wrapper to activate
-                for _ in range(5):
-                    if _is_action_enabled(action_btn):
-                        break
-                    human_delay(0.25, 0.35)
-                _safe_click(driver, action_btn)
-            elif question.input_element is not None and question.input_type in {"text", "number"}:
-                question.input_element.send_keys(Keys.ENTER)
-            else:
-                if snapshot_cb:
-                    snapshot_cb("chatbot_no_submit", drawer)
-                return (
-                    "Requires Questionnaire",
-                    f"Answered '{raw_q}' but could not find Save/Next/Submit button.",
-                    captured,
-                )
+            # Chips often auto-submit on click; only click Save if drawer/question is still waiting
+            need_save = True
+            if question.input_type == "chip":
+                active_drawer = find_interactive_drawer(driver)
+                if active_drawer is None:
+                    need_save = False
+                else:
+                    next_q = extract_current_question(active_drawer)
+                    if next_q is not None and normalize_question(next_q.raw_question) != norm_q:
+                        need_save = False
+
+            if need_save:
+                action_btn = _find_action_button(drawer)
+                if action_btn is not None:
+                    # Wait briefly for Naukri's `.send.disabled` wrapper to activate
+                    for _ in range(5):
+                        if _is_action_enabled(action_btn):
+                            break
+                        human_delay(0.25, 0.35)
+                    if _is_action_enabled(action_btn) or question.input_type != "chip":
+                        _safe_click(driver, action_btn)
+                elif question.input_element is not None and question.input_type in {"text", "number"}:
+                    question.input_element.send_keys(Keys.ENTER)
+                else:
+                    if snapshot_cb:
+                        snapshot_cb("chatbot_no_submit", drawer)
+                    return (
+                        "Requires Questionnaire",
+                        f"Answered '{raw_q}' but could not find Save/Next/Submit button.",
+                        captured,
+                    )
         except WebDriverException as exc:
             if snapshot_cb:
                 snapshot_cb("chatbot_error", drawer)

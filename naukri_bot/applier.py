@@ -161,6 +161,13 @@ def is_expired_or_closed(driver: webdriver.Chrome) -> bool:
 
 def is_explicit_applied(driver: webdriver.Chrome) -> bool:
     """Strict applied check anchored to apply CTA/message elements (no applicant counts)."""
+    try:
+        current_url = (driver.current_url or "").lower()
+        if "myapply/saveapply" in current_url or "applysuccess" in current_url:
+            return True
+    except WebDriverException:
+        pass
+
     el = first_visible(
         driver,
         [
@@ -170,6 +177,7 @@ def is_explicit_applied(driver: webdriver.Chrome) -> bool:
             "span.apply-message",
             "div[class*='apply-message']",
             "span[class*='applied-text']",
+            "div.apply-status-header",
         ],
     )
     if el is not None:
@@ -179,6 +187,17 @@ def is_explicit_applied(driver: webdriver.Chrome) -> bool:
                 return True
         except StaleElementReferenceException:
             pass
+
+    body = _body_text_lower(driver)
+    if any(
+        phrase in body
+        for phrase in (
+            "you have successfully applied",
+            "applied successfully",
+            "successfully applied to",
+        )
+    ):
+        return True
 
     try:
         for btn in driver.find_elements(By.TAG_NAME, "button"):
