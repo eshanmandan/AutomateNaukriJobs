@@ -34,6 +34,7 @@ DRAWER_SELECTORS = [
 ]
 
 PROMPT_SELECTORS = [
+    "li.botItem div.botMsg span",
     "li.botItem span",
     "div[class*='botMsg'] span",
     "div[class*='botItem'] span",
@@ -46,6 +47,7 @@ PROMPT_SELECTORS = [
 
 ACTION_LABELS = {"save", "next", "submit", "apply", "continue", "done", "confirm"}
 IGNORE_BUTTON_LABELS = ACTION_LABELS | {"skip", "cancel", "close", "×", "x"}
+IGNORE_OPTION_LABELS = {"skip this question", "skip"}
 
 
 @dataclass
@@ -72,6 +74,7 @@ def _visible(elements: list[WebElement]) -> list[WebElement]:
 def _has_interactive_controls(drawer: WebElement) -> bool:
     """True only when a drawer actually asks for user input (avoids false positives)."""
     control_selectors = [
+        "label.ssrc__label",
         "input[type='text']",
         "input[type='number']",
         "input[type='tel']",
@@ -79,12 +82,11 @@ def _has_interactive_controls(drawer: WebElement) -> bool:
         "input[type='checkbox']",
         "textarea",
         "select",
+        "div.textArea[contenteditable='true']",
         "[contenteditable='true']",
-        "div[class*='ssrc__radio-btn']",
-        "div[class*='chip']",
+        "div.chatbot_Chip",
+        "div.chipItem",
         "button[class*='chip']",
-        "div[class*='textArea']",
-        "div[id*='userInput']",
     ]
     for sel in control_selectors:
         try:
@@ -113,7 +115,7 @@ def find_interactive_drawer(driver: webdriver.Chrome) -> Optional[WebElement]:
 def _find_action_button(drawer: WebElement) -> Optional[WebElement]:
     try:
         candidates = drawer.find_elements(
-            By.CSS_SELECTOR, "button, div.sendMsg, div[class*='saveBtn']"
+            By.CSS_SELECTOR, "div.sendMsg, button, div[class*='saveBtn']"
         )
     except (NoSuchElementException, StaleElementReferenceException):
         return None
@@ -125,6 +127,22 @@ def _find_action_button(drawer: WebElement) -> Optional[WebElement]:
         if label in ACTION_LABELS:
             return el
     return None
+
+
+def _is_action_enabled(btn: WebElement) -> bool:
+    try:
+        classes = (btn.get_attribute("class") or "").lower()
+        if "disabled" in classes:
+            return False
+        if btn.get_attribute("disabled") is not None:
+            return False
+        parent = btn.find_element(By.XPATH, "./..")
+        parent_classes = (parent.get_attribute("class") or "").lower()
+        if "disabled" in parent_classes:
+            return False
+    except (NoSuchElementException, StaleElementReferenceException, WebDriverException):
+        pass
+    return True
 
 
 def _extract_prompt_text(drawer: WebElement) -> str:
@@ -172,11 +190,29 @@ def extract_current_question(drawer: WebElement) -> Optional[ExtractedQuestion]:
     """Extract the currently active screening question and widget metadata."""
     raw_q = _extract_prompt_text(drawer)
 
-    # 1) Radio inputs
-    radios = _visible(drawer.find_elements(By.CSS_SELECTOR, "input[type='radio']"))
-    if radios:
+    # 1) Naukri single-select radio buttons (hidden <input>, visible <label.ssrc__label>)
+    ssrc_labels = _visible(
+        drawer.find_elements(By.CSS_SELECTOR, "div.ssrc__radio-btn-container label.ssrc__label")
+    )
+    if ssrc_labels and raw_q:
         opts: list[str] = []
         elems: list[WebElement] = []
+        for lbl in ssrc_labels:
+            try:
+                txt = re.sub(r"\s+", " ", (lbl.text or "").strip())
+            except StaleElementReferenceException:
+                continue
+            if txt:
+                opts.append(txt)
+                elems.append(lbl)
+        if opts:
+            return ExtractedQuestion(raw_q, "radio", opts, elems, None, drawer)
+
+    # 2) Standard visible radio inputs
+    radios = _visible(drawer.find_elements(By.CSS_SELECTOR, "input[type='radio']"))
+    if radios:
+        opts = []
+        elems = []
         for r in radios:
             lbl = _label_for_input(drawer, r)
             if lbl:
@@ -185,7 +221,7 @@ def extract_current_question(drawer: WebElement) -> Optional[ExtractedQuestion]:
         if opts and raw_q:
             return ExtractedQuestion(raw_q, "radio", opts, elems, None, drawer)
 
-    # 2) Checkbox inputs
+    # 3) Checkbox inputs
     checkboxes = _visible(drawer.find_elements(By.CSS_SELECTOR, "input[type='checkbox']"))
     if checkboxes:
         opts = []
@@ -198,7 +234,7 @@ def extract_current_question(drawer: WebElement) -> Optional[ExtractedQuestion]:
         if opts and raw_q:
             return ExtractedQuestion(raw_q, "checkbox", opts, elems, None, drawer)
 
-    # 3) Select dropdown
+    # 4) Select dropdown
     selects = _visible(drawer.find_elements(By.CSS_SELECTOR, "select"))
     if selects and raw_q:
         sel_el = selects[-1]
@@ -209,12 +245,12 @@ def extract_current_question(drawer: WebElement) -> Optional[ExtractedQuestion]:
                 opts.append(txt)
         return ExtractedQuestion(raw_q, "select", opts, [], sel_el, drawer)
 
-    # 4) Text / number / textarea / contenteditable
+    # 5) Text / number / textarea / contenteditable (Naukri hides inactive box with .d-none)
     text_inputs = _visible(
         drawer.find_elements(
             By.CSS_SELECTOR,
             "input[type='text'], input[type='number'], input[type='tel'], "
-            "textarea, div[contenteditable='true']",
+            "textarea, div.textArea[contenteditable='true'], div[contenteditable='true']",
         )
     )
     if text_inputs and raw_q:
@@ -223,11 +259,11 @@ def extract_current_question(drawer: WebElement) -> Optional[ExtractedQuestion]:
         q_type = "number" if inp_attr == "number" else "text"
         return ExtractedQuestion(raw_q, q_type, [], [], inp, drawer)
 
-    # 5) Clickable chip/option buttons
+    # 6) Individual clickable chip options (exclude wrapper containers and Skip chips)
     chips = _visible(
         drawer.find_elements(
             By.CSS_SELECTOR,
-            "div[class*='chip'], button[class*='chip'], div[class*='ssrc__radio-btn']",
+            "div.chatbot_Chip, div.chipItem, button[class*='chip']",
         )
     )
     chip_opts: list[str] = []
@@ -237,7 +273,11 @@ def extract_current_question(drawer: WebElement) -> Optional[ExtractedQuestion]:
             txt = re.sub(r"\s+", " ", (ch.text or "").strip())
         except StaleElementReferenceException:
             continue
-        if txt and txt.lower() not in IGNORE_BUTTON_LABELS:
+        if (
+            txt
+            and txt.lower() not in IGNORE_BUTTON_LABELS
+            and txt.lower() not in IGNORE_OPTION_LABELS
+        ):
             chip_opts.append(txt)
             chip_elems.append(ch)
     if chip_opts and raw_q:
@@ -462,6 +502,11 @@ def handle_chatbot_flow(
             human_delay(0.5, 1.0)
             action_btn = _find_action_button(drawer)
             if action_btn is not None:
+                # Wait briefly for Naukri's `.send.disabled` wrapper to activate
+                for _ in range(5):
+                    if _is_action_enabled(action_btn):
+                        break
+                    human_delay(0.25, 0.35)
                 _safe_click(driver, action_btn)
             elif question.input_element is not None and question.input_type in {"text", "number"}:
                 question.input_element.send_keys(Keys.ENTER)
