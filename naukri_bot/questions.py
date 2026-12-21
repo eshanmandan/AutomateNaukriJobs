@@ -86,7 +86,8 @@ def validate_option_match(
         return ([answer.strip()] if answer.strip() else []), bool(answer.strip())
 
     def _norm(val: str) -> str:
-        return re.sub(r"\s+", " ", val.strip().lower())
+        s = re.sub(r"[\u2018\u2019\u201c\u201d]", "'", val.strip().lower())
+        return re.sub(r"\s+", " ", s)
 
     option_map = {_norm(opt): opt for opt in available_options}
     wanted = split_options(answer) if multi else [answer.strip()]

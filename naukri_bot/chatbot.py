@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -146,6 +147,46 @@ def _is_action_enabled(btn: WebElement) -> bool:
     return True
 
 
+def _is_typing(drawer: WebElement) -> bool:
+    """True while Naukri's chatbot is still showing the typing loader dots."""
+    for sel in ("li.botItem.loader", "#typing", "div[id='typing']"):
+        try:
+            if _visible(drawer.find_elements(By.CSS_SELECTOR, sel)):
+                return True
+        except (NoSuchElementException, StaleElementReferenceException, WebDriverException):
+            continue
+    return False
+
+
+def wait_until_ready(driver: webdriver.Chrome, timeout: float = 7.0) -> Optional[WebElement]:
+    """Wait until the active chatbot drawer finishes its typing indicator."""
+    deadline = time.monotonic() + timeout
+    last_drawer: Optional[WebElement] = None
+    while time.monotonic() < deadline:
+        drawer = find_interactive_drawer(driver)
+        if drawer is None:
+            return None
+        last_drawer = drawer
+        if not _is_typing(drawer):
+            return drawer
+        time.sleep(0.35)
+    return last_drawer
+
+
+def is_greeting_message(text: str) -> bool:
+    """Filter out Naukri's non-question intro/greeting bubbles."""
+    norm = normalize_question(text)
+    if not norm:
+        return True
+    greeting_phrases = (
+        "thank you for showing interest",
+        "kindly answer all the recruiter's questions",
+        "take a couple of minutes to update your profile",
+        "please answer the following questions",
+    )
+    return any(p in norm for p in greeting_phrases)
+
+
 def _extract_prompt_text(drawer: WebElement) -> str:
     for sel in PROMPT_SELECTORS:
         try:
@@ -164,7 +205,8 @@ def _extract_prompt_text(drawer: WebElement) -> str:
                 continue
             texts.append(t)
         if texts:
-            return texts[-1]
+            non_greetings = [t for t in texts if not is_greeting_message(t)]
+            return non_greetings[-1] if non_greetings else texts[-1]
     return ""
 
 
@@ -395,7 +437,7 @@ def handle_chatbot_flow(
     last_norm = ""
 
     for _turn in range(max_turns):
-        drawer = find_interactive_drawer(driver)
+        drawer = wait_until_ready(driver, timeout=7.0)
         if drawer is None:
             # Give Naukri a few seconds after closing the drawer to render confirmation / redirect
             for _ in range(8):
@@ -415,10 +457,17 @@ def handle_chatbot_flow(
             )
 
         question = extract_current_question(drawer)
-        if question is None or question.input_type == "unknown":
+        # If only a greeting bubble is visible, wait briefly once more for the real question
+        if question is not None and is_greeting_message(question.raw_question):
+            human_delay(1.8, 2.5)
+            refreshed = wait_until_ready(driver, timeout=4.0)
+            if refreshed is not None:
+                drawer = refreshed
+                question = extract_current_question(drawer)
+        if question is None or question.input_type == "unknown" or is_greeting_message(question.raw_question):
             if snapshot_cb:
                 snapshot_cb("chatbot_unrecognized", drawer)
-            if question and question.raw_question:
+            if question and question.raw_question and not is_greeting_message(question.raw_question):
                 captured.append(question.raw_question)
                 question_store.record_question(
                     raw_question=question.raw_question,
@@ -434,7 +483,7 @@ def handle_chatbot_flow(
                 )
             return (
                 "Requires Questionnaire",
-                "Interactive drawer opened but question format was unrecognized.",
+                "Interactive drawer opened but only greeting or unrecognized prompt appeared.",
                 captured,
             )
 

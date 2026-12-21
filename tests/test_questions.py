@@ -100,6 +100,14 @@ class TestQuestions(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(matched, ["Immediate", "0-15 Days"])
 
+        # Smart apostrophe vs straight apostrophe
+        matched, ok = validate_option_match(
+            "I don't have a disability",
+            ["I have a disability", "I don’t have a disability"],
+        )
+        self.assertTrue(ok)
+        self.assertEqual(matched, ["I don’t have a disability"])
+
 
 if __name__ == "__main__":
     unittest.main()
