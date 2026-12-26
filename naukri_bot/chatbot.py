@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -350,7 +351,8 @@ def _apply_answer_to_widget(
         _safe_click(driver, inp)
         is_contenteditable = (inp.get_attribute("contenteditable") or "").lower() == "true"
         if is_contenteditable:
-            inp.send_keys(Keys.COMMAND, "a")
+            select_all = Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL
+            inp.send_keys(select_all, "a")
             inp.send_keys(Keys.BACKSPACE)
             inp.send_keys(answer)
         else:

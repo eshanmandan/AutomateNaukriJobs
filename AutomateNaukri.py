@@ -16,6 +16,8 @@ from collections import Counter
 from getpass import getpass
 from typing import Optional
 
+import pandas as pd
+
 from selenium.webdriver.support.ui import WebDriverWait
 
 from naukri_bot.applier import apply_to_job
@@ -33,6 +35,23 @@ from naukri_bot.storage import (
 
 RETRYABLE_STATUSES = {"Requires Questionnaire", "Pending User Answer"}
 STOP_STATUSES = {"Daily Quota Reached", "Blocked - Auth / CAPTCHA"}
+
+# Statuses considered final for a job — once recorded they are skipped on a
+# subsequent run, so an interrupted batch resumes cleanly without re-doing
+# completed work.
+TERMINAL_STATUSES = {
+    "Applied",
+    "Already Applied",
+    "Expired / Closed",
+    "External Application",
+    "Skipped - External",
+    "Daily Quota Reached",
+    "Blocked - Auth / CAPTCHA",
+}
+
+# Maximum times a previously-failed job will be retried on resume before it
+# is left alone, so a flaky job cannot be re-attempted forever.
+MAX_ATTEMPTS = 3
 
 
 def prompt_non_empty(message: str) -> str:
@@ -167,6 +186,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Maximum on-platform jobs to process in this run (default: 15).",
     )
     parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=3,
+        help="Maximum times a previously-failed job is retried on resume (default: 3).",
+    )
+    parser.add_argument(
         "--headless",
         action="store_true",
         help="Run Chrome in headless mode (requires existing saved session).",
@@ -192,6 +217,65 @@ def _validate_naukri_url(url: str) -> str:
     raise ValueError(f"Invalid Naukri URL: {url}")
 
 
+def _candidate_links_for_resume(
+    jobs_df: pd.DataFrame, collected_links: list[str], max_attempts: int
+) -> tuple[list[str], dict[str, int]]:
+    """Build the list of job links to process, honoring prior run state.
+
+    Links already in a terminal state are skipped. Links previously marked
+    "Failed or Other Reasons" are retried if they have not exhausted
+    ``max_attempts`` — this is what lets a run interrupted by laptop sleep
+    continue where it left off instead of starting over. Brand-new links are
+    always included.
+
+    Returns (candidate_links, info) where info holds new/retry/skipped counts.
+    """
+    existing_links = set(jobs_df["job_link"].astype(str).tolist())
+    existing_ids = {jid for jid in jobs_df["job_id"].astype(str).tolist() if jid}
+
+    terminal_links: set[str] = set()
+    retryable_links: set[str] = set()
+    for _, row in jobs_df.iterrows():
+        status = str(row["job_status"]).strip()
+        link = str(row["job_link"])
+        if not link:
+            continue
+        if status in TERMINAL_STATUSES:
+            terminal_links.add(link)
+        elif status == "Failed or Other Reasons":
+            attempts = str(row.get("attempt_count", "1") or "1")
+            if attempts.isdigit() and int(attempts) < max_attempts:
+                retryable_links.add(link)
+
+    candidate_links: list[str] = []
+    new_count = 0
+    retry_count = 0
+    skipped_count = 0
+    for link in collected_links:
+        jid = extract_job_id(link)
+        if link in terminal_links:
+            skipped_count += 1
+            continue
+        already_known = link in existing_links or (jid and jid in existing_ids)
+        if already_known:
+            if link in retryable_links:
+                candidate_links.append(link)
+                retry_count += 1
+            else:
+                skipped_count += 1
+            continue
+        candidate_links.append(link)
+        new_count += 1
+
+    info = {
+        "total_collected": len(collected_links),
+        "new": new_count,
+        "retry": retry_count,
+        "skipped": skipped_count,
+    }
+    return candidate_links, info
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = parse_args(raw_argv)
@@ -209,6 +293,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     password = ""
     max_pages = max(1, args.max_pages)
     max_apply = max(1, args.max_apply)
+    max_attempts = max(1, args.max_attempts)
     headless = args.headless
 
     if not args.retry_pending:
@@ -234,8 +319,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         password = getpass("Naukri password: ")
 
     jobs_df = load_jobs_df(JOBS_CSV_PATH)
-    existing_links = set(jobs_df["job_link"].astype(str).tolist())
-    existing_ids = {jid for jid in jobs_df["job_id"].astype(str).tolist() if jid}
     question_store = QuestionStore(QUESTIONS_CSV_PATH)
 
     driver = build_driver(headless=headless)
@@ -251,15 +334,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"\nFound {len(candidate_links)} retryable job(s) in {JOBS_CSV_PATH.name}.")
         else:
             collected_links = collect_job_links(driver, wait, search_url, max_pages)
-            candidate_links = []
-            for link in collected_links:
-                jid = extract_job_id(link)
-                if link in existing_links or (jid and jid in existing_ids):
-                    continue
-                candidate_links.append(link)
+            candidate_links, resume_info = _candidate_links_for_resume(
+                jobs_df, collected_links, max_attempts
+            )
             print(
-                f"\nCollected {len(collected_links)} total link(s); "
-                f"{len(candidate_links)} are new (not in {JOBS_CSV_PATH.name})."
+                "\nCollected {total} total link(s): {new} new, {retry} to resume "
+                "after an interrupted run, {skipped} already complete (skipped).".format(
+                    total=resume_info["total_collected"],
+                    new=resume_info["new"],
+                    retry=resume_info["retry"],
+                    skipped=resume_info["skipped"],
+                )
             )
 
         if not candidate_links:
@@ -315,15 +400,21 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         for idx, job_url in enumerate(to_process, start=1):
             print(f"[{idx}/{len(to_process)}] Opening: {job_url}")
-            record = apply_to_job(
-                driver=driver,
-                wait=wait,
-                job_url=job_url,
-                question_store=question_store,
-                inspect=args.inspect,
-                ask_interactively=args.ask_questions,
-                resume_path=args.resume,
-            )
+            try:
+                record = apply_to_job(
+                    driver=driver,
+                    wait=wait,
+                    job_url=job_url,
+                    question_store=question_store,
+                    inspect=args.inspect,
+                    ask_interactively=args.ask_questions,
+                    resume_path=args.resume,
+                )
+            except Exception as exc:  # one bad job must not kill the whole batch
+                record = empty_job_record(job_url)
+                record["job_status"] = "Failed or Other Reasons"
+                record["apply_path"] = "unknown"
+                record["notes"] = f"Unexpected error: {type(exc).__name__}"
             status = record["job_status"]
             status_tally[status] += 1
             meta_label = (

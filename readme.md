@@ -29,9 +29,14 @@ A modular Python + Selenium automation tool for **on-platform Naukri.com job app
 
 ## Setup
 
+Requires Python 3.9+ and Google Chrome.
+
 ```bash
 python3 -m venv venv
+# macOS / Linux:
 source venv/bin/activate
+# Windows (PowerShell):
+# venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
@@ -84,8 +89,26 @@ python3 AutomateNaukri.py --url "<search_url>" --max-apply 10 --ask-questions
 | `--verify-external` | Open `likely_external` (`job_id[6:8] == "50"`) tabs to audit the heuristic |
 | `--max-pages N` | Max search result pages to scan (default: `3`) |
 | `--max-apply N` | Max on-platform jobs to process (default: `15`) |
+| `--max-attempts N` | Max times a previously-failed job is retried on resume (default: `3`) |
 | `--resume <file>` | Resume path or filename inside `resumes/` for chatbot upload prompts |
 | `--headless` | Run Chrome headless (requires existing `.chrome_profile/` session) |
+
+## Resume after an interrupted run
+
+Each job result is written to `jobs.csv` atomically as soon as it finishes, so
+completed jobs survive a laptop sleep / crash. Re-running the bot automatically
+resumes where it left off:
+
+- Jobs already in a terminal state (`Applied`, `Already Applied`, `Expired /
+  Closed`, `External Application`, `Skipped - External`, `Daily Quota
+  Reached`, `Blocked - Auth / CAPTCHA`) are skipped.
+- Jobs previously marked `Failed or Other Reasons` — including ones cut short
+  by sleep — are retried, up to `--max-attempts` times (default: `3`).
+- Brand-new links are always processed.
+
+So if the run closed due to sleep, just run the same command again and it will
+pick up the remaining jobs. One failing job no longer aborts the whole batch;
+it is recorded as failed and the next job continues.
 
 ## Safety & Privacy
 

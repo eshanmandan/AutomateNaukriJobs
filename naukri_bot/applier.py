@@ -250,7 +250,6 @@ def apply_to_job(
     resume_path: Optional[str] = None,
 ) -> dict[str, str]:
     record = empty_job_record(job_url)
-    original_window = driver.current_window_handle
 
     def _snap(tag: str, drawer: Optional[WebElement] = None) -> None:
         if inspect:
@@ -259,11 +258,9 @@ def apply_to_job(
                 print(f"    [inspect] saved snapshot -> {saved}")
 
     try:
-        driver.execute_script("window.open(arguments[0], '_blank');", job_url)
-        wait.until(lambda d: len(d.window_handles) > 1)
-        new_window = [h for h in driver.window_handles if h != original_window][-1]
-        driver.switch_to.window(new_window)
-
+        # Single-tab navigation: reuse the current tab for every job so the
+        # driver never accumulates stale window handles over a long batch.
+        driver.get(job_url)
         human_delay(2.5, 4.5)
         wait.until(EC.presence_of_element_located((By.TAG_NAME, "body")))
 
@@ -398,14 +395,3 @@ def apply_to_job(
         record["apply_path"] = "unknown"
         record["notes"] = f"Error: {type(exc).__name__}"
         return record
-    finally:
-        if len(driver.window_handles) > 1:
-            try:
-                driver.close()
-            except WebDriverException:
-                pass
-        try:
-            driver.switch_to.window(original_window)
-        except WebDriverException:
-            if driver.window_handles:
-                driver.switch_to.window(driver.window_handles[0])
